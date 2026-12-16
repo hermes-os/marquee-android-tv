@@ -38,7 +38,11 @@ class ExoPlayback(
     private val dataSource = ResolvingDataSource.Factory(
         DefaultHttpDataSource.Factory()
             .setUserAgent("Marquee Android TV")
-            .setAllowCrossProtocolRedirects(true)
+            // Media3's own redirect loop (cross-protocol mode) re-sends every
+            // header to wherever it is sent. Off, the platform's connection
+            // follows same-scheme redirects and drops Authorization when the
+            // host changes, so the token stays with the server in use.
+            .setAllowCrossProtocolRedirects(false)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(20_000),
     ) { spec ->

@@ -38,10 +38,40 @@ fun interface NetLog {
     }
 }
 
-/** java.net's HttpURLConnection: on the JVM for the tests and on Android for the app. */
+/**
+ * java.net's HttpURLConnection: on the JVM for the tests and on Android for the app.
+ * Redirects are followed here, not by the platform, so a device token in the
+ * Authorization header goes to the server's own origin only: a redirect to
+ * another scheme, host or port drops it.
+ */
 class UrlConnectionHttp(private val maxBody: Int = 256 * 1024 * 1024) : Http {
     override fun request(url: String, method: String, body: ByteArray?, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
         val started = System.nanoTime()
+        var at = url
+        var sent = headers
+        var verb = method
+        var payload = body
+        repeat(MAX_REDIRECTS + 1) {
+            val r = once(at, verb, payload, sent, timeoutMs, started)
+            val next = r.headers["location"]
+            if (r.code !in REDIRECTS || next.isNullOrEmpty()) return r
+            val target = try {
+                java.net.URI(at).resolve(next.trim()).toString()
+            } catch (e: IllegalArgumentException) {
+                return r
+            }
+            if (!sameOrigin(at, target)) sent = sent.filterKeys { !it.equals("Authorization", ignoreCase = true) }
+            // 303, and 301/302 after a POST, continue as a GET without the body (as browsers do).
+            if (r.code == 303 || ((r.code == 301 || r.code == 302) && verb == "POST")) {
+                verb = "GET"
+                payload = null
+            }
+            at = target
+        }
+        return HttpResponse(HttpResponse.UNREACHABLE, ByteArray(0), (System.nanoTime() - started) / 1_000_000)
+    }
+
+    private fun once(url: String, method: String, body: ByteArray?, headers: Map<String, String>, timeoutMs: Int, started: Long): HttpResponse {
         fun ms() = (System.nanoTime() - started) / 1_000_000
         val conn = try {
             java.net.URI(url).toURL().openConnection() as HttpURLConnection
@@ -51,7 +81,7 @@ class UrlConnectionHttp(private val maxBody: Int = 256 * 1024 * 1024) : Http {
         try {
             conn.connectTimeout = timeoutMs
             conn.readTimeout = timeoutMs
-            conn.instanceFollowRedirects = true
+            conn.instanceFollowRedirects = false
             conn.useCaches = false
             conn.requestMethod = method
             headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
@@ -88,5 +118,24 @@ class UrlConnectionHttp(private val maxBody: Int = 256 * 1024 * 1024) : Http {
             if (out.size() > maxBody) throw IOException("body too large")
         }
         return out.toByteArray()
+    }
+
+    companion object {
+        const val MAX_REDIRECTS = 5
+        private val REDIRECTS = setOf(301, 302, 303, 307, 308)
+
+        /** Same scheme, host and port (the default port spelled or not). */
+        fun sameOrigin(a: String, b: String): Boolean {
+            fun origin(u: String): Triple<String, String, Int>? = try {
+                val uri = java.net.URI(u)
+                val scheme = uri.scheme?.lowercase() ?: return null
+                val port = if (uri.port >= 0) uri.port else if (scheme == "https") 443 else 80
+                Triple(scheme, uri.host?.lowercase() ?: return null, port)
+            } catch (e: java.net.URISyntaxException) {
+                null
+            }
+            val x = origin(a) ?: return false
+            return x == origin(b)
+        }
     }
 }
