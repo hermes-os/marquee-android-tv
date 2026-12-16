@@ -133,7 +133,7 @@ class AppStateTest {
             assertNull(app.setToken(api.url, api.addToken()))
             eventually(what = "the library") { app.catalog?.src == "api" && app.status.state == SourceState.OK }
             val matrix = app.library.byId[movieId(app, "The Matrix")]!!
-            assertEquals("the server's length of the file", (FakeApiServer.MOVIE_MS / 1000).toInt(), app.knownLength(matrix))
+            assertEquals("the server's length of the file, where it has one", if (dialect == "tape") 0 else (FakeApiServer.MOVIE_MS / 1000).toInt(), app.knownLength(matrix))
 
             val direct = runBlocking { app.stream(matrix, fromS = 600) }!!
             assertFalse("direct play opens the file and seeks", direct.hls)
@@ -216,6 +216,34 @@ class AppStateTest {
         app.selectProfile(main.id)
         eventually(what = "the pull") { app.watch[paddington]?.p == 2400 }
         assertEquals(Watch(2400, 5700, false, app.watch[paddington]!!.t), app.watch[paddington])
+    }
+
+    @Test fun `a place kept with no length resumes, shows in Continue Watching, syncs, and a later length replaces it`() {
+        val api = use(FakeApiServer(FixtureLibrary.standard(), dialect = "tape"))
+        val app = start(appState(store()))
+        assertNull(app.addServer(api.url))
+        assertNull(app.setToken(api.url, api.addToken()))
+        eventually(what = "the library") { app.catalog?.src == "api" && app.status.state == SourceState.OK }
+        app.selectProfile(app.profiles.first { !it.kids }.id)
+        val arrival = movieId(app, "The Matrix Reloaded")
+        assertEquals("Tape Machine gives no length", 0, app.knownLength(app.library.byId[arrival]!!))
+
+        // Forty minutes into a conversion still running: the length is unknown.
+        app.recordPosition(arrival, 2400, 0)
+        assertEquals(Watch(2400, 0, false, app.watch[arrival]!!.t), app.watch[arrival])
+        assertEquals(2400, app.resumeAt(arrival))
+        val home = runBlocking { app.home() }
+        assertEquals(arrival, home.rows.first { it.id == "continue-watching" }.cards.first().id)
+        app.pushWatchSoon()
+        val rid = (app.library.byId[arrival] as Movie).rid
+        eventually(what = "the push") { api.watch["p1"]!!.containsKey(rid) }
+        assertEquals("2400000", api.watch["p1"]!![rid]!!["position_ms"].toString())
+        assertEquals("false", api.watch["p1"]!![rid]!!["watched"].toString())
+
+        // The next play learns the length: it replaces the unknown one.
+        app.recordPosition(arrival, 2410, 6960)
+        assertEquals(6960, app.watch[arrival]!!.d)
+        assertEquals(6960, app.knownLength(app.library.byId[arrival]!!))
     }
 
     @Test fun `a wrong address says why, and a token that is not one is refused`() {

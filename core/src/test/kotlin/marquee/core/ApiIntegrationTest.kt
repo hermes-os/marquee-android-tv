@@ -65,8 +65,10 @@ class ApiIntegrationTest {
             assertEquals("/api/v1/subtitles/${matrix.rid}", matrix.srt)
             assertEquals(Policy.ADULT, matrix.smat)
             assertEquals("mkv", cat.movies.first { it.title == "The Matrix Reloaded" }.fmt)
-            assertEquals("the file's length", (FakeApiServer.MOVIE_MS / 1000).toInt(), matrix.len)
-            assertEquals((FakeApiServer.EPISODE_MS / 1000).toInt(), cat.shows.first().seasons.first().eps.first().len)
+            // A length only where the server has one: Marquee's for a file played on the desktop, Tape Machine's never.
+            assertEquals("the file's length", if (srv.dialect == "tape") 0 else (FakeApiServer.MOVIE_MS / 1000).toInt(), matrix.len)
+            assertEquals("unknown is 0", 0, cat.movies.first { it.title == "The Matrix Reloaded" }.len)
+            assertEquals(0, cat.shows.first().seasons.first().eps.first().len)
             assertNoSecrets(srv, listOf(rec.tok))
             lines.clear()
         }

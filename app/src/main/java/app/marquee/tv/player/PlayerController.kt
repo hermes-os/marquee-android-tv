@@ -64,9 +64,11 @@ interface PlayerHost {
  * The film's place and length are the film's own, not the stream's: a
  * conversion that begins part-way ([StreamSource.startMs]) is offset, and
  * while the server is still converting (the player knows no length yet) the
- * length is the one the library knows. Without a length no watch record is
- * written and no next-episode card comes, so a part of the film is never
- * taken for all of it.
+ * length is the one the library knows. With no length at all (both servers
+ * often have none for a file nobody has played) the place is still kept, by
+ * the watch rules for an unknown length: a resume point from 120 s, never
+ * "watched". The controls show no time left and no next-episode card comes,
+ * so a part of the film is never taken for all of it.
  *
  * The screen calls [key] for each key down and up, and [tick] every 40 ms.
  */
@@ -222,6 +224,9 @@ class PlayerController(
         return if (known > 0) known * 1000L else -1
     }
 
+    /** The film's length for a watch record, s; 0 unknown. */
+    private fun lengthS(): Int = (lengthMs() / 1000).toInt().coerceAtLeast(0)
+
     private fun clockPos(): Double = story?.clockPos(posMs() / 1000.0) ?: (posMs() / 1000.0)
     private fun clockDur(): Double = story?.clockDur(lengthMs().coerceAtLeast(0) / 1000.0) ?: (lengthMs().coerceAtLeast(0) / 1000.0)
 
@@ -246,13 +251,14 @@ class PlayerController(
         if (story?.active == true) {
             story!!.onPosition(pos)
             storyOverlay = story?.overlay(pos)
-        } else if (item != null && dur > 0 && message == null) {
+        } else if (item != null && story == null && message == null) {
+            // A record with the length unknown (0) is still a resume point, never "watched".
             val p = (pos / 1000).toInt()
             if (p - lastSavedPos >= 10) {
                 lastSavedPos = p
-                host.record(item!!.id, p, (dur / 1000).toInt())
+                host.record(item!!.id, p, lengthS())
             }
-            if (card.update(pos / 1000.0, dur / 1000.0)) {
+            if (dur > 0 && card.update(pos / 1000.0, dur / 1000.0)) {
                 nextCardShown = card.shown
                 nextCardSeconds = card.secondsLeft
                 if (card.shown) {
@@ -473,7 +479,7 @@ class PlayerController(
             st.filmEnd()
             return
         }
-        host.finished(t.id, (lengthMs() / 1000).toInt().coerceAtLeast(0))
+        host.finished(t.id, lengthS())
         nextCardShown = false
         when {
             next != null -> if (still.due(nowMs())) {
@@ -523,12 +529,12 @@ class PlayerController(
     private fun save() {
         val t = item ?: return
         val st = story
-        if (st != null && st.active) {
-            st.saveNow(playback.positionMs.toInt())
+        if (st != null) {
+            // An interactive film keeps its own place; one not yet known for the master or not has none to keep.
+            if (st.active) st.saveNow(playback.positionMs.toInt())
             return
         }
-        val dur = lengthMs()
-        if (dur > 0 && message == null) host.record(t.id, (posMs() / 1000).toInt(), (dur / 1000).toInt())
+        if (message == null) host.record(t.id, (posMs() / 1000).toInt(), lengthS())
     }
 
     /** Leaves the player: saves, releases the decoder and the network, and goes back. */

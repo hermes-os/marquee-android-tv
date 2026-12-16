@@ -429,9 +429,12 @@ class AppState(
         serverKinds[srv.url] ?: api.serverKind(srv).also { if (it.isNotEmpty()) serverKinds[srv.url] = it }
 
     /**
-     * The film's length in seconds as the library knows it: the server's
-     * measure of the file first (a record's length may be a story's nominal
+     * The film's length in seconds as the library knows it: the catalog's
+     * `duration_ms` first (a record's length may be a story's nominal
      * runtime), else an earlier play's or the catalog's runtime; 0 unknown.
+     * Tape Machine sends no `duration_ms`; Marquee's server sends 0 for a
+     * file nobody has played on the desktop, else the desktop's measure or
+     * TMDb's runtime in whole minutes.
      */
     fun knownLength(t: Title): Int {
         val len = when (t) { is Movie -> t.len; is Episode -> t.len; is Show -> 0 }

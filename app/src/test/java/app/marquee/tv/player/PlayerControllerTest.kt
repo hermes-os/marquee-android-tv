@@ -16,6 +16,7 @@ import marquee.core.Story
 import marquee.core.StoryMap
 import marquee.core.Title
 import marquee.core.Watch
+import marquee.core.WatchRules
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -226,18 +227,44 @@ class PlayerControllerTest {
         streamLengths["$video.m3u8"] = -1L
     }
 
-    @Test fun `while the server is still converting, the converted part is not taken for the film`() {
+    @Test fun `while the server is still converting a title with no length, the place is kept but never taken for the end`() {
         converting("bluey-s1e1")
         player.load(title("bluey-s1e1"), 600, autoPlayed = false)
         assertTrue(film.opened.single().first.hls)
         play(60_000)
-        assertTrue("no length, no record: ${host.records}", host.records.isEmpty())
+        assertEquals("the place, with the length unknown", Triple("bluey-s1e1", 660, 0), host.records.last())
+        assertTrue("never a length: ${host.records}", host.records.all { it.third == 0 })
         assertFalse(player.nextCardShown)
         assertEquals("no length on the controls", 0.0, player.durationS, 0.0)
         press(RemoteKey.BACK)
         press(RemoteKey.BACK)
-        assertEquals("the resume point stays as it was", emptyList<Triple<String, Int, Int>>(), host.records)
+        assertEquals(Triple("bluey-s1e1", 660, 0), host.records.last())
         assertTrue(film.released)
+    }
+
+    @Test fun `forty minutes into a first play through a conversion still running, then Back`() {
+        converting("arrival")
+        player.load(title("arrival"), 0, autoPlayed = false)
+        play(2_400_000)
+        assertFalse(player.nextCardShown)
+        press(RemoteKey.BACK)
+        press(RemoteKey.BACK)
+        assertTrue(film.released)
+        assertEquals("the place is kept, the length unknown", Triple("arrival", 2400, 0), host.records.last())
+        assertTrue("nothing finished", host.finished.isEmpty())
+        // The rules the app records by: a resume point at 40:00, not watched.
+        val ws = HashMap<String, Watch>()
+        assertEquals(Watch(2400, 0, false, 5), WatchRules.record(ws, "arrival", 2400, 0, 5))
+    }
+
+    @Test fun `once the conversion is done, its length goes into the records`() {
+        converting("arrival")
+        player.load(title("arrival"), 0, autoPlayed = false)
+        play(300_000)
+        assertEquals(0, host.records.last().third)
+        film.durationMs = 1_800_000L
+        play(10_000)
+        assertEquals(Triple("arrival", 310, 1800), host.records.last())
     }
 
     @Test fun `while converting, the length the library knows stands in for the player's`() {

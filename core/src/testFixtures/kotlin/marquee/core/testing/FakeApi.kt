@@ -44,8 +44,9 @@ class FakeApiServer(private val lib: FixtureLibrary, val dialect: String = "tape
     companion object {
         val KIDS_GENRES = setOf("Family", "Kids")
         val KIDS_SHOWS = setOf("Bluey (2018)")
+        /** The one title the Marquee dialect has a length for ([MOVIE_MS]): played on the desktop. */
+        const val PLAYED_ON_DESKTOP = "The Matrix"
         const val MOVIE_MS = 5_400_000L
-        const val EPISODE_MS = 1_440_000L
         private val rng = SecureRandom()
         fun token(prefix: String = "mq_") = prefix + (1..40).map { "abcdefghijklmnopqrstuvwxyz0123456789"[rng.nextInt(36)] }.joinToString("")
     }
@@ -153,8 +154,10 @@ class FakeApiServer(private val lib: FixtureLibrary, val dialect: String = "tape
         put("id", t.id)
         put("kind", t.kind)
         put("container", container)
-        // ffprobe's length of the file: both servers report it.
-        put("duration_ms", if (t.kind == "movie") MOVIE_MS else EPISODE_MS)
+        // The file's length, as the real servers give it: Tape Machine's catalog
+        // has none; Marquee's has one only for a file played on the desktop
+        // (here The Matrix) and 0 for every other.
+        if (dialect != "tape") put("duration_ms", if (t.kind == "movie" && titleYear(t.folder).first == PLAYED_ON_DESKTOP) MOVIE_MS else 0L)
         putJsonObject("artwork") { put("poster", t.poster); put("fanart", t.fanart); put("thumb", t.thumb) }
         if (t.kind == "movie") {
             val (title, year) = titleYear(t.folder)
