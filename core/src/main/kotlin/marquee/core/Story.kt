@@ -107,6 +107,15 @@ class StoryMap private constructor(
 
         /** Whether a library title may be a story film, before any map is read. */
         fun candidateTitle(title: String): Boolean = Text.norm(title).contains("bandersnatch")
+
+        /** The map the app ships (core's resources: `marquee/bandersnatch.json`). */
+        val bandersnatch: StoryMap? by lazy {
+            StoryMap::class.java.getResourceAsStream("/marquee/bandersnatch.json")?.use { parse(it.readBytes().toString(Charsets.UTF_8)) }
+        }
+
+        /** The story map a library title plays from, or null for every ordinary film. */
+        fun forTitle(title: String, year: Int): StoryMap? =
+            if (!candidateTitle(title)) null else bandersnatch?.takeIf { it.matches(title, year) }
     }
 
     fun momentsOf(seg: String): List<Moment> = moments[seg] ?: emptyList()
