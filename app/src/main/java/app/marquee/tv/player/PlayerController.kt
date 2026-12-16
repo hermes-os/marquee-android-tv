@@ -1,0 +1,507 @@
+package app.marquee.tv.player
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import app.marquee.tv.state.StreamSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import marquee.core.Episode
+import marquee.core.Movie
+import marquee.core.NextCard
+import marquee.core.RemoteKey
+import marquee.core.Scrubber
+import marquee.core.StillWatching
+import marquee.core.Story
+import marquee.core.StoryHost
+import marquee.core.StoryMap
+import marquee.core.StoryPlayback
+import marquee.core.Title
+import marquee.core.Watch
+
+/** What the player needs from the rest of the app. */
+interface PlayerHost {
+    suspend fun stream(t: Title, convert: Boolean): StreamSource?
+    fun record(id: String, posS: Int, durS: Int)
+    fun finished(id: String, durS: Int)
+    /** The episode after [ep] the profile may see, or null. */
+    fun nextEpisode(ep: Episode): Episode?
+    fun resumeAt(id: String): Int
+    fun storyMap(t: Title): StoryMap?
+    fun savedStory(t: Title): Story.Saved?
+    fun saveStory(text: String, progress: Watch?, itemId: String)
+    fun storyDone(itemId: String, runtimeSecs: Int)
+    /** Subtitles when a title opens: true on, false off, null as the track menu left them. */
+    fun captionsDefault(): Boolean?
+    fun captionsChosen(on: Boolean)
+    /** The server could not be reached: look again now. */
+    fun unreachable()
+    fun serverName(): String
+    fun showTitle(ep: Episode): String
+    fun pushSoon()
+    /** Leave the player; [showId] to return to a show page after its last episode. */
+    fun exit(showId: String?)
+}
+
+/**
+ * The player's rules, the desktop's and the Roku channel's: Left 10 s back
+ * and Right 30 s on, a hold over half a second scrubs, rewind and
+ * fast-forward latch a scrub that OK or Play lands; Back closes a menu, then
+ * the next-episode card, then the controls, then leaves; Up on the open
+ * controls (or Menu) opens audio and subtitles. An episode with a next one
+ * gets a Next Episode control and the next-episode card before its end;
+ * "Still watching?" asks after three auto-played episodes and 90 minutes
+ * with no key press. An interactive film shows its choices over the film and
+ * keeps the controls to the segment playing.
+ *
+ * The screen calls [key] for each key down and up, and [tick] every 40 ms.
+ */
+class PlayerController(
+    private val playback: Playback,
+    private val host: PlayerHost,
+    private val scope: CoroutineScope,
+    private val nowMs: () -> Long,
+) : Playback.Listener {
+    var item by mutableStateOf<Title?>(null); private set
+    var heading by mutableStateOf(""); private set
+    var subheading by mutableStateOf(""); private set
+    var hud by mutableStateOf(true); private set
+    var hudNextFocused by mutableStateOf(false); private set
+    var message by mutableStateOf<String?>(null); private set
+    var positionS by mutableDoubleStateOf(0.0); private set
+    var durationS by mutableDoubleStateOf(0.0); private set
+    var scrubPreview by mutableStateOf<Double?>(null); private set
+    var paused by mutableStateOf(false); private set
+
+    class MenuEntry(val type: TrackType, val option: TrackOption?, val label: String, val selected: Boolean)
+    var menu by mutableStateOf<List<MenuEntry>?>(null); private set
+    var menuFocus by mutableIntStateOf(0); private set
+
+    var nextCardShown by mutableStateOf(false); private set
+    var nextCardSeconds by mutableIntStateOf(0); private set
+    var nextCardFocus by mutableIntStateOf(0); private set
+    var next by mutableStateOf<Episode?>(null); private set
+
+    var stillShown by mutableStateOf(false); private set
+    var stillFocus by mutableIntStateOf(0); private set
+
+    var storyOverlay by mutableStateOf<StoryPlayback.Overlay?>(null); private set
+    var covered by mutableStateOf(false); private set
+
+    private val scrub = Scrubber()
+    private val card = NextCard()
+    private val still = StillWatching(nowMs())
+    private var story: StoryPlayback? = null
+    private var source: StreamSource? = null
+    private var triedConvert = false
+    private var lastSavedPos = 0
+    private var lastInputMs = nowMs()
+    private var loadJob: Job? = null
+    private var leaving = false
+    private var resumeFallback = 0
+
+    init {
+        playback.listener = this
+    }
+
+    val storyActive get() = story?.active == true
+
+    // ---------- opening ----------
+
+    fun load(t: Title, resumeAt: Int, autoPlayed: Boolean) {
+        item = t
+        heading = t.title
+        subheading = when (t) {
+            is Episode -> listOf(host.showTitle(t), t.label).filter { it.isNotEmpty() }.joinToString("  ·  ")
+            is Movie -> if (t.year > 0) t.year.toString() else ""
+            else -> ""
+        }
+        next = (t as? Episode)?.let { host.nextEpisode(it) }
+        card.allowed = next != null
+        card.hidden = false
+        nextCardShown = false
+        hudNextFocused = false
+        stillShown = false
+        menu = null
+        triedConvert = false
+        lastSavedPos = resumeAt
+        resumeFallback = resumeAt
+        storyOverlay = null
+        covered = false
+        if (autoPlayed) still.noteAutoPlayed()
+        val map = host.storyMap(t)
+        story = map?.let { StoryPlayback(it, t.id, host.savedStory(t), resumeAt, storyHost, nowMs) }
+        if (story != null) subheading = listOf(subheading, "Interactive").filter { it.isNotEmpty() }.joinToString("  ·  ")
+        message = "Opening video..."
+        showHud()
+        val start = if (story != null) 0L else resumeAt * 1000L
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            val src = host.stream(t, false)
+            if (src == null) {
+                message = "Can't reach ${host.serverName()}"
+                host.unreachable()
+                return@launch
+            }
+            source = src
+            playback.open(src, start, host.captionsDefault())
+        }
+    }
+
+    private val storyHost = object : StoryHost {
+        override fun seekTo(ms: Long) = playback.seekTo(ms)
+        override fun cover(on: Boolean) {
+            covered = on
+            playback.setMuted(on)
+        }
+        override fun saveStory(text: String, progress: Watch?) {
+            item?.let { host.saveStory(text, progress, it.id) }
+        }
+        override fun storyDone(runtimeSecs: Int) {
+            item?.let { host.storyDone(it.id, runtimeSecs) }
+        }
+        override fun exitFilm() = close(null)
+    }
+
+    override fun onReady() {
+        message = null
+        story?.begin()
+    }
+
+    // ---------- the film's clock ----------
+
+    private fun clockPos(): Double = story?.clockPos(playback.positionMs / 1000.0) ?: (playback.positionMs / 1000.0)
+    private fun clockDur(): Double = story?.clockDur(playback.durationMs.coerceAtLeast(0) / 1000.0) ?: (playback.durationMs.coerceAtLeast(0) / 1000.0)
+
+    fun tick(now: Long) {
+        if (leaving || playback.released) return
+        val pos = playback.positionMs
+        val dur = playback.durationMs
+        val st = story
+        if (st != null && st.pending && dur > 0) {
+            when (val o = st.onDuration(dur / 1000.0)) {
+                is StoryPlayback.DurationOutcome.NormalFilm -> {
+                    story = null
+                    covered = false
+                    playback.setMuted(false)
+                    subheading = subheading.removeSuffix("  ·  Interactive").removeSuffix("Interactive")
+                    o.seekSecs?.let { playback.seekTo(it * 1000L) }
+                }
+                else -> Unit
+            }
+        }
+        if (story?.active == true) {
+            story!!.onPosition(pos)
+            storyOverlay = story?.overlay(pos)
+        } else if (item != null && dur > 0 && message == null) {
+            val p = (pos / 1000).toInt()
+            if (p - lastSavedPos >= 10) {
+                lastSavedPos = p
+                host.record(item!!.id, p, (dur / 1000).toInt())
+            }
+            if (card.update(pos / 1000.0, dur / 1000.0)) {
+                nextCardShown = card.shown
+                nextCardSeconds = card.secondsLeft
+                if (card.shown) {
+                    nextCardFocus = 0
+                    scrub.cancel()?.let { apply(it) }
+                }
+            }
+        }
+        scrub.position = clockPos()
+        scrub.duration = clockDur()
+        scrub.paused = !playback.playing
+        paused = !playback.playing
+        if (scrub.scrubbing || scrub.dir != 0) scrub.poll(now)?.let { apply(it) }
+        if (scrubPreview == null) {
+            positionS = clockPos()
+            durationS = clockDur()
+        }
+        if (hud && !paused && menu == null && !scrub.scrubbing && !hudNextFocused && now - lastInputMs > 5000) hud = false
+    }
+
+    // ---------- the remote ----------
+
+    /** A key went down ([down]) or up. Returns true when the player used it. */
+    fun key(k: RemoteKey, down: Boolean): Boolean {
+        val now = nowMs()
+        if (!down) {
+            if (k == RemoteKey.LEFT || k == RemoteKey.RIGHT) scrub.release(if (k == RemoteKey.LEFT) -1 else 1, now)?.let { apply(it) }
+            return true
+        }
+        lastInputMs = now
+        still.noteInput(now)
+
+        if (stillShown) {
+            when (k) {
+                RemoteKey.LEFT, RemoteKey.RIGHT, RemoteKey.UP, RemoteKey.DOWN -> stillFocus = 1 - stillFocus
+                RemoteKey.OK, RemoteKey.PLAY -> stillChoose(stillFocus == 0)
+                RemoteKey.BACK -> stillChoose(false)
+                else -> Unit
+            }
+            return true
+        }
+        menu?.let { entries ->
+            when (k) {
+                RemoteKey.UP -> if (menuFocus > 0) menuFocus--
+                RemoteKey.DOWN -> if (menuFocus < entries.size - 1) menuFocus++
+                RemoteKey.OK -> chooseTrack(entries[menuFocus])
+                RemoteKey.BACK, RemoteKey.MENU -> menu = null
+                else -> Unit
+            }
+            return true
+        }
+        story?.let { st ->
+            if (st.active && st.key(k, playback.positionMs)) {
+                storyOverlay = st.overlay(playback.positionMs)
+                return true
+            }
+        }
+        if (nextCardShown) {
+            when (k) {
+                RemoteKey.LEFT, RemoteKey.RIGHT -> nextCardFocus = 1 - nextCardFocus
+                RemoteKey.OK -> if (nextCardFocus == 0) playNext(false) else hideNextCard()
+                RemoteKey.BACK -> hideNextCard()
+                RemoteKey.PLAY -> togglePause()
+                else -> Unit
+            }
+            return true
+        }
+        when (k) {
+            RemoteKey.BACK -> when {
+                scrub.latched -> scrub.cancel()?.let { apply(it) }
+                hud -> hideHud()
+                else -> close(null)
+            }
+            RemoteKey.LEFT, RemoteKey.RIGHT -> {
+                hudNextFocused = false
+                scrub.position = clockPos()
+                scrub.duration = clockDur()
+                scrub.paused = !playback.playing
+                scrub.press(if (k == RemoteKey.LEFT) -1 else 1, now)
+                showHud()
+            }
+            RemoteKey.REWIND, RemoteKey.FAST_FORWARD -> {
+                scrub.position = clockPos()
+                scrub.duration = clockDur()
+                scrub.paused = !playback.playing
+                scrub.latch(if (k == RemoteKey.REWIND) -1 else 1, now)?.let { apply(it) }
+                showHud()
+            }
+            RemoteKey.OK, RemoteKey.PLAY -> when {
+                scrub.latched -> scrub.commit()?.let { apply(it) }
+                k == RemoteKey.OK && hudNextFocused && hud -> playNext(false)
+                else -> togglePause()
+            }
+            RemoteKey.DOWN -> {
+                if (hud && next != null && story == null) hudNextFocused = true
+                showHud()
+            }
+            RemoteKey.UP -> {
+                if (hud && !hudNextFocused) openMenu() else {
+                    hudNextFocused = false
+                    showHud()
+                }
+            }
+            RemoteKey.MENU -> openMenu()
+        }
+        return true
+    }
+
+    private fun apply(a: Scrubber.Action) {
+        when (a) {
+            is Scrubber.Action.Begin -> {
+                if (playback.playing) playback.pause()
+                scrubPreview = a.target
+                showHud()
+            }
+            is Scrubber.Action.Preview -> scrubPreview = a.target
+            is Scrubber.Action.Skip -> {
+                scrubPreview = null
+                seekTo(clockPos() + a.by)
+            }
+            is Scrubber.Action.Seek -> {
+                scrubPreview = null
+                seekTo(a.to)
+                if (a.resume) playback.play()
+            }
+            is Scrubber.Action.Cancel -> {
+                scrubPreview = null
+                if (a.resume) playback.play()
+            }
+        }
+    }
+
+    /** A seek to [target] s on the controls' clock: the segment's own time while a story plays. */
+    private fun seekTo(target: Double) {
+        val st = story
+        if (st != null && st.active) {
+            st.seekView(target, playback.positionMs / 1000.0)
+            return
+        }
+        val dur = playback.durationMs
+        var ms = (target * 1000).toLong().coerceAtLeast(0)
+        if (dur > 0) ms = ms.coerceAtMost(dur - 1000)
+        playback.seekTo(ms)
+        positionS = ms / 1000.0
+        if (card.update(ms / 1000.0, dur / 1000.0)) {
+            nextCardShown = card.shown
+            nextCardSeconds = card.secondsLeft
+        }
+    }
+
+    private fun togglePause() {
+        if (playback.playing) {
+            playback.pause()
+            paused = true
+            save()
+            showHud()
+        } else {
+            playback.play()
+            paused = false
+        }
+    }
+
+    private fun showHud() {
+        hud = true
+        lastInputMs = nowMs()
+    }
+
+    private fun hideHud() {
+        hud = false
+        hudNextFocused = false
+    }
+
+    // ---------- audio and subtitles ----------
+
+    private fun openMenu() {
+        scrub.cancel()?.let { apply(it) }
+        val entries = ArrayList<MenuEntry>()
+        val audio = playback.tracks(TrackType.AUDIO)
+        audio.forEach { entries += MenuEntry(TrackType.AUDIO, it, "Audio: ${it.label}", it.selected) }
+        val text = playback.tracks(TrackType.TEXT)
+        entries += MenuEntry(TrackType.TEXT, null, "Subtitles: Off", text.none { it.selected })
+        text.forEach { entries += MenuEntry(TrackType.TEXT, it, "Subtitles: ${it.label}", it.selected) }
+        menu = entries
+        menuFocus = entries.indexOfFirst { it.selected }.coerceAtLeast(0)
+        showHud()
+    }
+
+    private fun chooseTrack(e: MenuEntry) {
+        playback.select(e.type, e.option)
+        if (e.type == TrackType.TEXT) host.captionsChosen(e.option != null)
+        menu = null
+    }
+
+    // ---------- next episode and Still watching ----------
+
+    private fun hideNextCard() {
+        card.hide()
+        nextCardShown = false
+    }
+
+    private fun playNext(autoPlayed: Boolean) {
+        val n = next ?: return
+        save()
+        load(n, host.resumeAt(n.id), autoPlayed)
+    }
+
+    override fun onEnded() {
+        val t = item ?: return
+        val st = story
+        if (st != null && st.active) {
+            st.filmEnd()
+            return
+        }
+        host.finished(t.id, (playback.durationMs / 1000).toInt().coerceAtLeast(0))
+        nextCardShown = false
+        when {
+            next != null -> if (still.due(nowMs())) {
+                stillShown = true
+                stillFocus = 0
+                showHud()
+            } else playNext(true)
+            t is Episode -> close(t.showId, saveFirst = false)
+            else -> close(null, saveFirst = false)
+        }
+    }
+
+    private fun stillChoose(cont: Boolean) {
+        stillShown = false
+        if (cont) {
+            still.noteInput(nowMs())
+            playNext(false)
+        } else {
+            close((item as? Episode)?.showId)
+        }
+    }
+
+    override fun onError(network: Boolean, decode: Boolean) {
+        val t = item ?: return
+        if (network) {
+            message = "Can't reach ${host.serverName()}"
+            host.unreachable()
+            showHud()
+            return
+        }
+        val src = source
+        if (decode && src != null && src.canConvert && !triedConvert) {
+            // The TV cannot decode it (DTS audio, an odd codec): the server's conversion, from where it was.
+            triedConvert = true
+            val at = maxOf(resumeFallback.toLong() * 1000, playback.positionMs)
+            message = "Converting on the server..."
+            loadJob?.cancel()
+            loadJob = scope.launch {
+                val conv = host.stream(t, true)
+                if (conv == null) {
+                    message = "This file would not play (codec not supported by the TV)."
+                    return@launch
+                }
+                source = conv
+                playback.open(conv, if (story != null) 0 else at, host.captionsDefault())
+            }
+            return
+        }
+        message = "This file would not play (codec not supported by the TV)."
+        showHud()
+    }
+
+    // ---------- leaving ----------
+
+    /** Records where the film got to (a story saves its own place). */
+    private fun save() {
+        val t = item ?: return
+        val st = story
+        if (st != null && st.active) {
+            st.saveNow(playback.positionMs.toInt())
+            return
+        }
+        val dur = playback.durationMs
+        if (dur > 0 && message == null) host.record(t.id, (playback.positionMs / 1000).toInt(), (dur / 1000).toInt())
+    }
+
+    /** Leaves the player: saves, releases the decoder and the network, and goes back. */
+    fun close(showId: String?, saveFirst: Boolean = true) {
+        if (leaving) return
+        if (saveFirst) save()
+        leaving = true
+        loadJob?.cancel()
+        playback.release()
+        host.pushSoon()
+        host.exit(showId)
+    }
+
+    /** The app went to the background (or the screen went away): save and release, without navigating. */
+    fun release() {
+        if (!leaving) {
+            save()
+            leaving = true
+            host.pushSoon()
+        }
+        loadJob?.cancel()
+        playback.release()
+    }
+}

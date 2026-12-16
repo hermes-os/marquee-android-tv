@@ -233,6 +233,13 @@ class Visible(
 
     /** Whether the profile may open this title (an episode follows its show). */
     fun mayOpen(id: String): Boolean = id in ids
+
+    /** More Like This for a title the profile may see, only titles it may see. */
+    fun moreLikeThis(t: Title, limit: Int = 12): List<String> = when (t) {
+        is Movie -> sim.similarIds(t.id, limit)
+        is Show -> Similarity.similarShows(shows, t, limit)
+        is Episode -> lib.show(t.showId)?.let { Similarity.similarShows(shows, it, limit) } ?: emptyList()
+    }.filter { mayOpen(it) }
 }
 
 /** One profile's watch record of a title: position and length in seconds, watched, last played (epoch s). */

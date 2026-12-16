@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Home media servers speak plain HTTP: DLNA servers on the LAN, and a Marquee
+  server reached over Tailscale (which encrypts the link itself). A tunnel uses
+  HTTPS with the system's certificate authorities. Device tokens are sent only
+  to the server in use, in the Authorization header.
+-->
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <base-config cleartextTrafficPermitted="true" tools:ignore="InsecureBaseConfiguration">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
