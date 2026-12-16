@@ -19,12 +19,16 @@ import marquee.core.Story
 import marquee.core.StoryHost
 import marquee.core.StoryMap
 import marquee.core.StoryPlayback
+import marquee.core.Text
 import marquee.core.Title
 import marquee.core.Watch
 
 /** What the player needs from the rest of the app. */
 interface PlayerHost {
-    suspend fun stream(t: Title, convert: Boolean): StreamSource?
+    /** How to open [t]; a conversion from [fromS] seconds on begins there when the server can. */
+    suspend fun stream(t: Title, convert: Boolean, fromS: Int): StreamSource?
+    /** The film's length in seconds as the library knows it (an earlier play, the server's catalog); 0 unknown. */
+    fun length(t: Title): Int
     fun record(id: String, posS: Int, durS: Int)
     fun finished(id: String, durS: Int)
     /** The episode after [ep] the profile may see, or null. */
@@ -56,6 +60,13 @@ interface PlayerHost {
  * "Still watching?" asks after three auto-played episodes and 90 minutes
  * with no key press. An interactive film shows its choices over the film and
  * keeps the controls to the segment playing.
+ *
+ * The film's place and length are the film's own, not the stream's: a
+ * conversion that begins part-way ([StreamSource.startMs]) is offset, and
+ * while the server is still converting (the player knows no length yet) the
+ * length is the one the library knows. Without a length no watch record is
+ * written and no next-episode card comes, so a part of the film is never
+ * taken for all of it.
  *
  * The screen calls [key] for each key down and up, and [tick] every 40 ms.
  */
@@ -96,6 +107,8 @@ class PlayerController(
     private val still = StillWatching(nowMs())
     private var story: StoryPlayback? = null
     private var source: StreamSource? = null
+    /** Where in the film the open stream begins. */
+    private var offsetMs = 0L
     private var triedConvert = false
     private var lastSavedPos = 0
     private var lastInputMs = nowMs()
@@ -137,17 +150,38 @@ class PlayerController(
         if (story != null) subheading = listOf(subheading, "Interactive").filter { it.isNotEmpty() }.joinToString("  ·  ")
         message = "Opening video..."
         showHud()
-        val start = if (story != null) 0L else resumeAt * 1000L
+        source = null
+        offsetMs = 0
+        // An interactive film always plays its file from the top: the story seeks.
+        openAt(t, false, if (story != null) 0L else resumeAt * 1000L)
+    }
+
+    /**
+     * Opens [t] at [atMs] of the film: asks for the stream ([convert]: the
+     * server's conversion) and plays it from there. A conversion that cannot
+     * begin there starts at the beginning and plays on from [atMs] once the
+     * server has converted that far. [fallback]: the conversion stands in
+     * for a file the TV could not play.
+     */
+    private fun openAt(t: Title, convert: Boolean, atMs: Long, fallback: Boolean = false) {
         loadJob?.cancel()
         loadJob = scope.launch {
-            val src = host.stream(t, false)
+            val src = host.stream(t, convert, (atMs / 1000).toInt())
             if (src == null) {
-                message = "Can't reach ${host.serverName()}"
-                host.unreachable()
+                if (fallback) {
+                    message = "This file would not play (codec not supported by the TV)."
+                } else {
+                    message = "Can't reach ${host.serverName()}"
+                    host.unreachable()
+                }
+                showHud()
                 return@launch
             }
             source = src
-            playback.open(src, start, host.captionsDefault())
+            offsetMs = src.startMs
+            val inStream = (atMs - src.startMs).coerceAtLeast(0)
+            if (src.hls && inStream > 0) message = "Converting on the server... playing from ${Text.clock(atMs / 1000)} once it gets there."
+            playback.open(src, inStream, host.captionsDefault())
         }
     }
 
@@ -173,15 +207,31 @@ class PlayerController(
 
     // ---------- the film's clock ----------
 
-    private fun clockPos(): Double = story?.clockPos(playback.positionMs / 1000.0) ?: (playback.positionMs / 1000.0)
-    private fun clockDur(): Double = story?.clockDur(playback.durationMs.coerceAtLeast(0) / 1000.0) ?: (playback.durationMs.coerceAtLeast(0) / 1000.0)
+    /** Where the film is, ms. */
+    private fun posMs(): Long = playback.positionMs + offsetMs
+
+    /**
+     * The film's whole length, ms: the player's once it has the whole file,
+     * else the one the library knows; -1 unknown. Never the part of a
+     * conversion written so far.
+     */
+    private fun lengthMs(): Long {
+        val d = playback.durationMs
+        if (d > 0) return d + offsetMs
+        val known = item?.let { host.length(it) } ?: 0
+        return if (known > 0) known * 1000L else -1
+    }
+
+    private fun clockPos(): Double = story?.clockPos(posMs() / 1000.0) ?: (posMs() / 1000.0)
+    private fun clockDur(): Double = story?.clockDur(lengthMs().coerceAtLeast(0) / 1000.0) ?: (lengthMs().coerceAtLeast(0) / 1000.0)
 
     fun tick(now: Long) {
         if (leaving || playback.released) return
-        val pos = playback.positionMs
-        val dur = playback.durationMs
+        val pos = posMs()
+        val dur = lengthMs()
         val st = story
-        if (st != null && st.pending && dur > 0) {
+        // The file's length decides whether it is the interactive master: once it plays.
+        if (st != null && st.pending && dur > 0 && message == null) {
             when (val o = st.onDuration(dur / 1000.0)) {
                 is StoryPlayback.DurationOutcome.NormalFilm -> {
                     story = null
@@ -342,12 +392,19 @@ class PlayerController(
             st.seekView(target, playback.positionMs / 1000.0)
             return
         }
-        val dur = playback.durationMs
+        val dur = lengthMs()
         var ms = (target * 1000).toLong().coerceAtLeast(0)
         if (dur > 0) ms = ms.coerceAtMost(dur - 1000)
-        playback.seekTo(ms)
         positionS = ms / 1000.0
-        if (card.update(ms / 1000.0, dur / 1000.0)) {
+        if (ms < offsetMs) {
+            // Before where this conversion begins: a new one from there.
+            val t = item ?: return
+            message = "Opening video..."
+            openAt(t, triedConvert, ms)
+            return
+        }
+        playback.seekTo(ms - offsetMs)
+        if (dur > 0 && card.update(ms / 1000.0, dur / 1000.0)) {
             nextCardShown = card.shown
             nextCardSeconds = card.secondsLeft
         }
@@ -416,7 +473,7 @@ class PlayerController(
             st.filmEnd()
             return
         }
-        host.finished(t.id, (playback.durationMs / 1000).toInt().coerceAtLeast(0))
+        host.finished(t.id, (lengthMs() / 1000).toInt().coerceAtLeast(0))
         nextCardShown = false
         when {
             next != null -> if (still.due(nowMs())) {
@@ -451,18 +508,9 @@ class PlayerController(
         if (decode && src != null && src.canConvert && !triedConvert) {
             // The TV cannot decode it (DTS audio, an odd codec): the server's conversion, from where it was.
             triedConvert = true
-            val at = maxOf(resumeFallback.toLong() * 1000, playback.positionMs)
+            val at = maxOf(resumeFallback.toLong() * 1000, posMs())
             message = "Converting on the server..."
-            loadJob?.cancel()
-            loadJob = scope.launch {
-                val conv = host.stream(t, true)
-                if (conv == null) {
-                    message = "This file would not play (codec not supported by the TV)."
-                    return@launch
-                }
-                source = conv
-                playback.open(conv, if (story != null) 0 else at, host.captionsDefault())
-            }
+            openAt(t, true, if (story != null) 0L else at, fallback = true)
             return
         }
         message = "This file would not play (codec not supported by the TV)."
@@ -479,8 +527,8 @@ class PlayerController(
             st.saveNow(playback.positionMs.toInt())
             return
         }
-        val dur = playback.durationMs
-        if (dur > 0 && message == null) host.record(t.id, (playback.positionMs / 1000).toInt(), (dur / 1000).toInt())
+        val dur = lengthMs()
+        if (dur > 0 && message == null) host.record(t.id, (posMs() / 1000).toInt(), (dur / 1000).toInt())
     }
 
     /** Leaves the player: saves, releases the decoder and the network, and goes back. */

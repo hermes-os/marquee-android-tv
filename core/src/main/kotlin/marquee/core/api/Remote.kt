@@ -119,6 +119,9 @@ object Remote {
 
     private fun modified(t: JsonObject): String = t["added_at"].str().ifEmpty { t["modified_at"].str() }
 
+    /** The file's length in seconds, 0 unknown. */
+    private fun length(t: JsonObject): Int = (t["duration_ms"].long() / 1000).toInt().coerceAtLeast(0)
+
     private fun facts(t: JsonObject): Facts? {
         val cast = t["cast"].arr()?.mapNotNull { c -> c.obj()?.get("name")?.str() ?: c.str().takeIf { it.isNotEmpty() } }?.filter { it.isNotEmpty() } ?: emptyList()
         val f = Facts(
@@ -168,7 +171,7 @@ object Remote {
                         video = "/api/v1/stream/$rid", fmt = format(t["container"].str()),
                         poster = art(t, rid, "poster"), fanart = art(t, rid, "fanart"), srt = subs(t, rid),
                         mt = isoSecs(modified(t)), smat = maturity(t), cert = t["certification"].str(),
-                        gen = genres(t["genres"]), facts = facts(t),
+                        gen = genres(t["genres"]), facts = facts(t), len = length(t),
                     )
                 }
                 "episode" -> {
@@ -203,6 +206,7 @@ object Remote {
                         id = id, rid = rid, s = s, e = e, title = t["episode_title"].str().ifEmpty { "Episode $e" },
                         video = "/api/v1/stream/$rid", fmt = format(t["container"].str()), thumb = art(t, rid, "thumb"),
                         srt = subs(t, rid), mt = isoSecs(modified(t)), smat = smat, overview = t["episode_overview"].str(),
+                        len = length(t),
                     )
                 }
             }

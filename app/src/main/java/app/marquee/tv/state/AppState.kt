@@ -56,6 +56,8 @@ data class StreamSource(
     val subtitles: List<SubtitleSource>,
     /** The server's converted stream, for a file the TV cannot decode. */
     val canConvert: Boolean,
+    /** Where in the film this stream begins (a conversion asked to start part-way): the player's 0 is here. */
+    val startMs: Long = 0,
 ) {
     override fun toString() = "StreamSource(uri=${Redact.text(uri)}, hls=$hls, subtitles=${subtitles.size})"
 }
@@ -387,8 +389,13 @@ class AppState(
         return marquee.core.CatalogUrls.resolveArt(url, root)
     }
 
-    /** Where the player opens [t]: direct play with the token in a header, or the server's HLS with a ticket. */
-    suspend fun stream(t: Title, forceConvert: Boolean = false): StreamSource? {
+    /**
+     * Where the player opens [t]: direct play with the token in a header, or
+     * the server's HLS with a ticket. A conversion from [fromS] seconds on
+     * begins there when the server can start part-way (Marquee's server,
+     * `?start=`); Tape Machine's always begins at the start of the film.
+     */
+    suspend fun stream(t: Title, forceConvert: Boolean = false, fromS: Int = 0): StreamSource? {
         val (video, sub, fmt, rid) = when (t) {
             is Movie -> listOf(t.video, t.sub, t.fmt, t.rid)
             is Episode -> listOf(t.video, t.sub, t.fmt, t.rid)
@@ -406,11 +413,29 @@ class AppState(
             if (convert) {
                 val ticket = api.ticket(srv, rid)
                 if (!ticket.ok) return@withContext null
-                StreamSource(ticket.hls, true, subs, false)
+                val start = if (fromS > 0 && serverKind(srv) == "marquee-server") fromS else 0
+                val uri = if (start > 0) ticket.hls + (if ('?' in ticket.hls) "&" else "?") + "start=$start" else ticket.hls
+                StreamSource(uri, true, subs, false, startMs = start * 1000L)
             } else {
                 StreamSource(srv.url + "/api/v1/stream/" + rid, false, subs, true)
             }
         }
+    }
+
+    private val serverKinds = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** What the server is, asked once per address (blocking: call on [io]). */
+    private fun serverKind(srv: ApiServer): String =
+        serverKinds[srv.url] ?: api.serverKind(srv).also { if (it.isNotEmpty()) serverKinds[srv.url] = it }
+
+    /**
+     * The film's length in seconds as the library knows it: the server's
+     * measure of the file first (a record's length may be a story's nominal
+     * runtime), else an earlier play's or the catalog's runtime; 0 unknown.
+     */
+    fun knownLength(t: Title): Int {
+        val len = when (t) { is Movie -> t.len; is Episode -> t.len; is Show -> 0 }
+        return if (len > 0) len else WatchRules.runtime(t, watch)
     }
 
     // ---------- settings ----------

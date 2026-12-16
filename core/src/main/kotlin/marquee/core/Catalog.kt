@@ -88,6 +88,8 @@ data class CatalogMovie(
     val cert: String = "",
     val gen: List<String> = emptyList(),
     val facts: Facts? = null,
+    /** The file's length in seconds as the server measured it, 0 unknown. */
+    val len: Int = 0,
 )
 
 @Serializable
@@ -121,6 +123,8 @@ data class CatalogEpisode(
     val rid: String = "",
     val smat: Int = -1,
     val overview: String = "",
+    /** The file's length in seconds as the server measured it, 0 unknown. */
+    val len: Int = 0,
 )
 
 /** The one place catalog paths become URLs. */

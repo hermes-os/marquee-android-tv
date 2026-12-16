@@ -44,6 +44,8 @@ class FakeApiServer(private val lib: FixtureLibrary, val dialect: String = "tape
     companion object {
         val KIDS_GENRES = setOf("Family", "Kids")
         val KIDS_SHOWS = setOf("Bluey (2018)")
+        const val MOVIE_MS = 5_400_000L
+        const val EPISODE_MS = 1_440_000L
         private val rng = SecureRandom()
         fun token(prefix: String = "mq_") = prefix + (1..40).map { "abcdefghijklmnopqrstuvwxyz0123456789"[rng.nextInt(36)] }.joinToString("")
     }
@@ -151,6 +153,8 @@ class FakeApiServer(private val lib: FixtureLibrary, val dialect: String = "tape
         put("id", t.id)
         put("kind", t.kind)
         put("container", container)
+        // ffprobe's length of the file: both servers report it.
+        put("duration_ms", if (t.kind == "movie") MOVIE_MS else EPISODE_MS)
         putJsonObject("artwork") { put("poster", t.poster); put("fanart", t.fanart); put("thumb", t.thumb) }
         if (t.kind == "movie") {
             val (title, year) = titleYear(t.folder)
@@ -168,7 +172,6 @@ class FakeApiServer(private val lib: FixtureLibrary, val dialect: String = "tape
                 put("subtitles", subs(t))
             } else {
                 put("year", year)
-                put("duration_ms", 0)
                 put("added_at", iso(t.date))
                 put("genres", buildJsonArray { add(JsonPrimitive(t.genre)) })
                 put("maturity", maturity)

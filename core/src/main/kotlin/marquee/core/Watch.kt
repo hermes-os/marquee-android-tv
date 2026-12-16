@@ -69,9 +69,14 @@ object WatchRules {
         return minOf(100, (100L * v.p / v.d).toInt())
     }
 
-    /** The file's length when the player learned it, else the runtime the source reports; 0 unknown. */
+    /**
+     * The file's length when the player learned it, else the length the
+     * server measured, else the runtime it reports; 0 unknown.
+     */
     fun runtime(item: Title, ws: Map<String, Watch>): Int {
         ws[item.id]?.d?.takeIf { it > 0 }?.let { return it }
+        val len = when (item) { is Movie -> item.len; is Episode -> item.len; else -> 0 }
+        if (len > 0) return len
         val facts = when (item) { is Movie -> item.facts; is Show -> item.facts; else -> null }
         return (facts?.runtime ?: 0) * 60
     }

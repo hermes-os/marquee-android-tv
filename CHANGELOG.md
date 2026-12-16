@@ -17,7 +17,8 @@
   - Left 10 s back, Right 30 s on, hold to scrub
   - an audio and subtitle menu
   - the next-episode card and Still watching?
-  - conversion on the server for a file the TV can't decode
+  - conversion on the server for a file the TV can't decode, including a file whose audio or video it has no decoder for at all
+  - a conversion the server is still writing plays from the film's start, or from the resume point on Marquee's server, and its unfinished length never marks a film watched or clears its resume point
   - *Black Mirror: Bandersnatch* as an interactive film, with each profile's own story
 - Device tokens stay in the app's private storage. They are excluded from backups and sent only to their own server, in a header.
 - The gate (`sh tools/gate.sh`) and CI run it on every push. The gate covers:

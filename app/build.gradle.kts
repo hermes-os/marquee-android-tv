@@ -94,6 +94,8 @@ dependencies {
     testImplementation(testFixtures(project(":core")))
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
+    // Robolectric decoders for the real Media3 player's tests (ShadowMediaCodecConfig).
+    testImplementation(libs.media3.test.utils.robolectric)
     testImplementation(libs.androidx.test.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(platform(libs.compose.bom))

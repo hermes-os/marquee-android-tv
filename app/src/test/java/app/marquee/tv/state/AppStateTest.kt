@@ -125,6 +125,35 @@ class AppStateTest {
         assertEquals(1500, again.resumeAt(matrix))
     }
 
+    @Test fun `a conversion begins at the resume point on Marquee's server, and at the start on Tape Machine's`() {
+        for (dialect in listOf("marquee", "tape")) {
+            val api = use(FakeApiServer(FixtureLibrary.standard(), dialect = dialect))
+            val app = start(appState(store()))
+            assertNull(app.addServer(api.url))
+            assertNull(app.setToken(api.url, api.addToken()))
+            eventually(what = "the library") { app.catalog?.src == "api" && app.status.state == SourceState.OK }
+            val matrix = app.library.byId[movieId(app, "The Matrix")]!!
+            assertEquals("the server's length of the file", (FakeApiServer.MOVIE_MS / 1000).toInt(), app.knownLength(matrix))
+
+            val direct = runBlocking { app.stream(matrix, fromS = 600) }!!
+            assertFalse("direct play opens the file and seeks", direct.hls)
+            assertEquals(0L, direct.startMs)
+
+            val conv = runBlocking { app.stream(matrix, forceConvert = true, fromS = 600) }!!
+            assertTrue(conv.hls)
+            if (dialect == "marquee") {
+                assertTrue(conv.uri, conv.uri.endsWith("&start=600"))
+                assertEquals(600_000L, conv.startMs)
+            } else {
+                assertFalse(conv.uri, conv.uri.contains("start="))
+                assertEquals(0L, conv.startMs)
+            }
+            val fromTop = runBlocking { app.stream(matrix, forceConvert = true, fromS = 0) }!!
+            assertFalse(fromTop.uri.contains("start="))
+            assertEquals(0L, fromTop.startMs)
+        }
+    }
+
     @Test fun `pairing with a code keeps the token in app storage and out of every URL and log line`() {
         val api = use(FakeApiServer(FixtureLibrary.standard(), dialect = "marquee"))
         val log = RecordingLog()

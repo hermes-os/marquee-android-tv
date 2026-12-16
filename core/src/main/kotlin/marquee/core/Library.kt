@@ -44,6 +44,8 @@ class Movie(
     val fmt: String,
     val file: String,
     override val rid: String,
+    /** The file's length in seconds as the server measured it, 0 unknown. */
+    val len: Int = 0,
 ) : Title() {
     override val kind get() = Kind.MOVIE
     val hasBackdrop get() = backdrop.isNotEmpty()
@@ -87,6 +89,8 @@ class Episode(
     override val mt: Long,
     val fmt: String,
     override val rid: String,
+    /** The file's length in seconds as the server measured it, 0 unknown. */
+    val len: Int = 0,
 ) : Title() {
     override val kind get() = Kind.EPISODE
     val label get() = "S$s E$e"
@@ -146,7 +150,7 @@ class Library(
                     hol = Text.holidayScoreOf(nt, norm.hay), n = norm, mt = mv.mt,
                     poster = poster, backdrop = backdrop,
                     video = CatalogUrls.join(cat, mv.video), sub = CatalogUrls.join(cat, mv.srt),
-                    fmt = mv.fmt, file = Identity.folderName(mv.title, mv.year), rid = mv.rid,
+                    fmt = mv.fmt, file = Identity.folderName(mv.title, mv.year), rid = mv.rid, len = mv.len,
                 )
                 movies += item
                 byId[item.id] = item
@@ -171,7 +175,7 @@ class Library(
                         id = ep.id, showId = sh.id, s = ep.s, e = ep.e, title = ep.title, overview = ep.overview,
                         video = CatalogUrls.join(cat, ep.video), sub = CatalogUrls.join(cat, ep.srt),
                         thumb = CatalogUrls.join(cat, ep.thumb).ifEmpty { epFallback },
-                        mt = ep.mt, fmt = ep.fmt, rid = ep.rid,
+                        mt = ep.mt, fmt = ep.fmt, rid = ep.rid, len = ep.len,
                     )
                     if (ep.mt > showMt) showMt = ep.mt
                     if (ep.smat > showMat) showMat = ep.smat

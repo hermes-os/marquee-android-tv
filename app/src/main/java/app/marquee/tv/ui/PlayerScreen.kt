@@ -73,7 +73,8 @@ fun remoteKey(key: Key): RemoteKey? = when (key) {
 
 /** The bridge from the player's rules to the app. */
 class AppPlayerHost(private val app: AppState, private val nav: Navigator) : PlayerHost {
-    override suspend fun stream(t: Title, convert: Boolean): StreamSource? = if (app.mayOpen(t.id)) app.stream(t, convert) else null
+    override suspend fun stream(t: Title, convert: Boolean, fromS: Int): StreamSource? = if (app.mayOpen(t.id)) app.stream(t, convert, fromS) else null
+    override fun length(t: Title): Int = app.knownLength(t)
     override fun record(id: String, posS: Int, durS: Int) = app.recordPosition(id, posS, durS)
     override fun finished(id: String, durS: Int) = app.finished(id, durS)
     override fun nextEpisode(ep: Episode): Episode? = Shows.nextEpisode(app.library, app.visible, ep)
@@ -214,7 +215,8 @@ private fun Hud(c: PlayerController, modifier: Modifier) {
         Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
             Text(T.clock(pos.toLong()) + if (c.paused) "   Paused" else "", fontSize = 16.sp, color = Palette.textSecondary, modifier = Modifier.testTag("hud-position"))
             Spacer(Modifier.weight(1f))
-            Text("-" + T.clock((dur - pos).toLong().coerceAtLeast(0)), fontSize = 16.sp, color = Palette.textSecondary)
+            // No length yet (the server is still converting a film it gave none for): no time left.
+            if (dur > 0) Text("-" + T.clock((dur - pos).toLong().coerceAtLeast(0)), fontSize = 16.sp, color = Palette.textSecondary)
         }
         Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("← 10 s   → 30 s   hold to scrub   ↑ audio & subtitles", fontSize = 14.sp, color = Palette.textTertiary)

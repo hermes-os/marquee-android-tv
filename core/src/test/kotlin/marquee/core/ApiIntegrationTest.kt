@@ -65,6 +65,8 @@ class ApiIntegrationTest {
             assertEquals("/api/v1/subtitles/${matrix.rid}", matrix.srt)
             assertEquals(Policy.ADULT, matrix.smat)
             assertEquals("mkv", cat.movies.first { it.title == "The Matrix Reloaded" }.fmt)
+            assertEquals("the file's length", (FakeApiServer.MOVIE_MS / 1000).toInt(), matrix.len)
+            assertEquals((FakeApiServer.EPISODE_MS / 1000).toInt(), cat.shows.first().seasons.first().eps.first().len)
             assertNoSecrets(srv, listOf(rec.tok))
             lines.clear()
         }

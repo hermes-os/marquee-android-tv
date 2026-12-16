@@ -41,12 +41,23 @@ class PlayerControllerTest {
         var storyProgress: Watch? = null
         var reachable = true
 
-        override suspend fun stream(t: Title, convert: Boolean): StreamSource? {
+        /** Server conversions can begin part-way (Marquee's server), else they begin at the start (Tape Machine). */
+        var convertsFrom = false
+        /** Every title plays through the server's conversion (the Stereo setting). */
+        var alwaysConvert = false
+        val asked = ArrayList<Pair<Boolean, Int>>()
+        val lengths = HashMap<String, Int>()
+
+        override suspend fun stream(t: Title, convert: Boolean, fromS: Int): StreamSource? {
+            asked += convert to fromS
             if (!reachable) return null
             if (convert) convertAsked = true
             val video = (t as? Movie)?.video ?: (t as Episode).video
-            return StreamSource(if (convert) "$video.m3u8" else video, convert, emptyList(), canConvert = !convert)
+            val conv = convert || alwaysConvert
+            val start = if (conv && convertsFrom) fromS else 0
+            return StreamSource(if (conv) "$video.m3u8" else video, conv, emptyList(), canConvert = !conv, startMs = start * 1000L)
         }
+        override fun length(t: Title) = lengths[t.id] ?: 0
         override fun record(id: String, posS: Int, durS: Int) { records += Triple(id, posS, durS) }
         override fun finished(id: String, durS: Int) { finished += id }
         override fun nextEpisode(ep: Episode): Episode? = Shows.nextEpisode(lib, vis, ep)
@@ -68,7 +79,9 @@ class PlayerControllerTest {
     }
 
     private val host = Host()
-    private val film = FakePlayback(mapOf("${TestLibrary.ROOT}/v/bandersnatch.mp4" to bsMs))
+    /** Each stream's length by its URL; -1: the server is still converting it. */
+    private val streamLengths = hashMapOf("${TestLibrary.ROOT}/v/bandersnatch.mp4" to bsMs)
+    private val film = FakePlayback(streamLengths)
     private val player = PlayerController(film, host, CoroutineScope(Dispatchers.Unconfined), { clock })
 
     private fun title(id: String) = lib.byId[id]!!
@@ -205,6 +218,67 @@ class PlayerControllerTest {
         // A second failure is the end of it.
         player.onError(network = false, decode = true)
         assertEquals("This file would not play (codec not supported by the TV).", player.message)
+    }
+
+    private fun converting(id: String) {
+        host.alwaysConvert = true
+        val video = (title(id) as? Movie)?.video ?: (title(id) as Episode).video
+        streamLengths["$video.m3u8"] = -1L
+    }
+
+    @Test fun `while the server is still converting, the converted part is not taken for the film`() {
+        converting("bluey-s1e1")
+        player.load(title("bluey-s1e1"), 600, autoPlayed = false)
+        assertTrue(film.opened.single().first.hls)
+        play(60_000)
+        assertTrue("no length, no record: ${host.records}", host.records.isEmpty())
+        assertFalse(player.nextCardShown)
+        assertEquals("no length on the controls", 0.0, player.durationS, 0.0)
+        press(RemoteKey.BACK)
+        press(RemoteKey.BACK)
+        assertEquals("the resume point stays as it was", emptyList<Triple<String, Int, Int>>(), host.records)
+        assertTrue(film.released)
+    }
+
+    @Test fun `while converting, the length the library knows stands in for the player's`() {
+        converting("bluey-s1e1")
+        host.lengths["bluey-s1e1"] = 1500
+        player.load(title("bluey-s1e1"), 600, autoPlayed = false)
+        assertEquals("from the resume point", 600_000L, film.opened.single().second)
+        play(12_000)
+        assertEquals(Triple("bluey-s1e1", 610, 1500), host.records.single())
+        assertEquals(1500.0, player.durationS, 0.0)
+        film.seekTo(1_500_000L - 32_000)
+        play(3000)
+        assertTrue("the card, from the whole length", player.nextCardShown)
+    }
+
+    @Test fun `a conversion that can begin part-way begins at the resume point, on the film's clock`() {
+        converting("arrival")
+        host.convertsFrom = true
+        host.lengths["arrival"] = 1800
+        player.load(title("arrival"), 600, autoPlayed = false)
+        assertEquals(false to 600, host.asked.single())
+        val (src, at) = film.opened.single()
+        assertEquals(600_000L, src.startMs)
+        assertEquals("the stream begins at the resume point", 0L, at)
+        play(12_000)
+        assertEquals(Triple("arrival", 610, 1800), host.records.single())
+        assertEquals(612.0, player.positionS, 0.5)
+        press(RemoteKey.LEFT)
+        assertEquals("within the stream", 2_000L, film.seeks.last())
+        // The conversion finishes: the player's length is the part after the start.
+        film.durationMs = 1_200_000L
+        play(40)
+        assertEquals(1800.0, player.durationS, 0.0)
+        // Back past where it begins: a new conversion from there.
+        press(RemoteKey.LEFT)
+        assertEquals(false to 592, host.asked.last())
+        assertEquals(592_000L, film.opened.last().first.startMs)
+        assertTrue("within the second it begins on", film.opened.last().second in 0..999)
+        play(12_000)
+        player.close(null)
+        assertEquals("saved on the film's clock", Triple("arrival", 604, 1800), host.records.last())
     }
 
     @Test fun `an unreachable server says so and asks the app to look again`() {

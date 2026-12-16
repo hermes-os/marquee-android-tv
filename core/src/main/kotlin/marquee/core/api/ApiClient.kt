@@ -199,6 +199,12 @@ class ApiClient(private val http: Http, private val log: NetLog = NetLog.NONE) {
         override fun toString() = "Ticket(ok=$ok, direct=${Redact.text(direct)}, hls=${Redact.text(hls)}, code=$code)"
     }
 
+    /** What the server at [srv] is ("tape-machine", "marquee-server"), from its unauthenticated health check; "" unknown. */
+    fun serverKind(srv: ApiServer): String {
+        val h = call(ApiServer(srv.url, ""), "GET", "/health", timeoutMs = 8000)
+        return if (h.code == 200) Remote.serverKind(h.json) else ""
+    }
+
     /** A signed stream ticket, for the server's converted (HLS) stream, whose playlists carry it in their URLs. */
     fun ticket(srv: ApiServer, rid: String): Ticket {
         val r = call(srv, "POST", "/stream/$rid/ticket", JsonObject(emptyMap()), 10_000)
