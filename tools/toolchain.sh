@@ -43,7 +43,7 @@ fi
 export JAVA_HOME
 PATH="$JAVA_HOME/bin:$PATH"
 
-if [ -z "${ANDROID_HOME:-}" ] || [ ! -d "${ANDROID_HOME:-/nonexistent}/platforms/android-37.2" ]; then
+if [ -z "${ANDROID_HOME:-}" ] || [ ! -d "${ANDROID_HOME:-/nonexistent}/platforms/android-37.2" ] || [ ! -d "${ANDROID_HOME:-/nonexistent}/build-tools/36.0.0" ]; then
     ANDROID_HOME="${ANDROID_HOME:-$MARQUEE_TOOLS/android-sdk}"
     sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
     if [ ! -x "$sdkmanager" ]; then
