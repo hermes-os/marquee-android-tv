@@ -137,8 +137,12 @@ class AppState(
             force = false
             pass.remember?.let { r -> withContext(io) { store.setRemembered(r) } }
             pass.publish?.let { cat ->
-                withContext(io) { store.saveCatalog(cat) }
-                showCatalog(cat)
+                // Saved and indexed off the main thread; on screen in one step.
+                val lib = withContext(io) {
+                    store.saveCatalog(cat)
+                    Library.build(cat)
+                }
+                showCatalog(cat, lib)
             }
             status = pass.status
             if (pass.status.state == SourceState.OK || pass.status.state == SourceState.PARTIAL) syncWatch()
@@ -159,9 +163,10 @@ class AppState(
         kicks.trySend(true)
     }
 
-    private fun showCatalog(cat: Catalog) {
+    /** The library first, then the catalog: whoever sees the new catalog sees its library. */
+    private fun showCatalog(cat: Catalog, lib: Library = Library.build(cat)) {
+        library = lib
         catalog = cat
-        library = Library.build(cat)
         visibleCache = null
         rowStates.clear()
         version++

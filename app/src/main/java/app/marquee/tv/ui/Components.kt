@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
@@ -198,6 +199,7 @@ fun openCard(ui: Ui, card: Card) {
 fun MediaCard(key: String, card: Card, memory: FocusMemory, onClick: () -> Unit) {
     val ui = LocalUi.current
     val face = cardFace(ui.app, card) ?: return
+    SideEffect { memory.noteCard(key) }
     val w: Dp = if (face.wide) 260.dp else 150.dp
     val h: Dp = if (face.wide) 146.dp else 225.dp
     Column(Modifier.width(w)) {
@@ -260,38 +262,43 @@ fun BrowseColumn(
     }
 }
 
-/** Puts focus back where [memory] says it was, scrolling the list and the row to it first. */
+/**
+ * Puts focus back where [memory] says it was, scrolling the list and the row
+ * to it first. A card that left its row hands focus to the row's first card,
+ * one whose row went to the first row; a header control (the utility row,
+ * the hero, a page's buttons) that is not there any more to [defaultKey].
+ */
 suspend fun restoreFocus(memory: FocusMemory, rows: List<Row>, defaultKey: String, headerItems: Int) {
+    class Spot(val key: String, val row: Int, val card: Int)
+    val spots = ArrayList<Spot>()
     val want = memory.focused
-    var target = defaultKey
-    var rowIndex = -1
-    var cardIndex = -1
+    val firstRow = rows.indexOfFirst { it.cards.isNotEmpty() }
     if (want != null) {
-        if (want.startsWith("util/") || want.startsWith("hero")) {
-            target = want
-        } else {
-            val rowId = want.substringBefore('/')
-            val cardId = want.substringAfter('/')
-            val r = rows.indexOfFirst { it.id == rowId }
-            if (r >= 0 && rows[r].cards.isNotEmpty()) {
-                rowIndex = r
-                cardIndex = rows[r].cards.indexOfFirst { it.id == cardId }.coerceAtLeast(0)
-                target = cardKey(rows[r], rows[r].cards[cardIndex])
-            } else if (rows.isNotEmpty() && rows[0].cards.isNotEmpty()) {
-                rowIndex = 0
-                cardIndex = 0
-                target = cardKey(rows[0], rows[0].cards[0])
+        val rowId = want.substringBefore('/')
+        val r = rows.indexOfFirst { it.id == rowId }
+        when {
+            r >= 0 && rows[r].cards.isNotEmpty() -> {
+                val c = rows[r].cards.indexOfFirst { it.id == want.substringAfter('/') }.coerceAtLeast(0)
+                spots += Spot(cardKey(rows[r], rows[r].cards[c]), r, c)
             }
+            // A card whose row went (Continue Watching emptied): the first row.
+            r >= 0 || memory.wasCard(want) -> if (firstRow >= 0) spots += Spot(cardKey(rows[firstRow], rows[firstRow].cards[0]), firstRow, 0)
+            else -> spots += Spot(want, -1, -1)
         }
     }
-    if (rowIndex >= 0) {
-        memory.list.scrollToItem(headerItems + rowIndex)
-        memory.rowState(rows[rowIndex].id).scrollToItem(cardIndex)
+    spots += Spot(defaultKey, -1, -1)
+    if (firstRow >= 0) spots += Spot(cardKey(rows[firstRow], rows[firstRow].cards[0]), firstRow, 0)
+    for (spot in spots) {
+        if (spot.row >= 0) {
+            memory.list.scrollToItem(headerItems + spot.row)
+            memory.rowState(rows[spot.row].id).scrollToItem(spot.card)
+        } else if (memory.list.firstVisibleItemIndex >= headerItems) {
+            memory.list.scrollToItem(0)
+        }
+        // The item composes on one of the next frames.
+        repeat(10) {
+            if (memory.request(spot.key)) return
+            delay(16)
+        }
     }
-    // The requested item composes on the next frames.
-    repeat(20) {
-        if (memory.request(target)) return
-        delay(16)
-    }
-    memory.request(defaultKey)
 }

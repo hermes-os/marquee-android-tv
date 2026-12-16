@@ -51,6 +51,14 @@ class FocusMemory {
     val list = LazyListState()
     val rows = HashMap<String, LazyListState>()
     private val requesters = HashMap<String, FocusRequester>()
+    private val cards = HashSet<String>()
+
+    /** Notes that [key] is a card in a row (not a button above the rows). */
+    fun noteCard(key: String) {
+        cards += key
+    }
+
+    fun wasCard(key: String) = key in cards
 
     fun requester(key: String): FocusRequester = requesters.getOrPut(key) { FocusRequester() }
     fun rowState(rowId: String): LazyListState = rows.getOrPut(rowId) { LazyListState() }

@@ -1,9 +1,12 @@
 // The rules and the network: plain Kotlin on the JVM, no Android in it, so
 // everything here is tested by `./gradlew :core:test` against real local
 // HTTP, SOAP and SSDP servers.
+// The fake servers (minidlna, SSDP, both /api/v1 dialects) are test
+// fixtures, so the app's tests run against them too.
 plugins {
     alias(libs.plugins.kotlin.jvm)
     alias(libs.plugins.kotlin.serialization)
+    `java-test-fixtures`
 }
 
 kotlin {
